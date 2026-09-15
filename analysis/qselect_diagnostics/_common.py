@@ -35,6 +35,7 @@ from models.CNN_autoreg_sa import (  # noqa: E402
     QuartoCNNAutoregUnifiedS2,
     QuartoCNNAutoregUnifiedS4,
     QuartoCNNAutoregUnifiedS4Hot,
+    QuartoCNNAutoregUnifiedS4HotTrap,
 )
 from QuartoRL.RL_functions import (  # noqa: E402
     PHASE_PLACE,
@@ -77,12 +78,18 @@ _ARCHITECTURE_REGISTRY: dict[str, type] = {
     "QuartoCNNAutoregUnifiedS2": QuartoCNNAutoregUnifiedS2,
     "QuartoCNNAutoregUnifiedS4": QuartoCNNAutoregUnifiedS4,
     "QuartoCNNAutoregUnifiedS4Hot": QuartoCNNAutoregUnifiedS4Hot,
+    "QuartoCNNAutoregUnifiedS4HotTrap": QuartoCNNAutoregUnifiedS4HotTrap,
 }
 
 
 # Map experiment-name prefix → architecture used. T-series ran on the Sa(3)
 # substrate (S4). Extend as new series come online.
 _EXP_ARCH_HINTS: list[tuple[str, str]] = [
+    ("Zb_trap", "QuartoCNNAutoregUnifiedS4HotTrap"),
+    ("Za_legal", "QuartoCNNAutoregUnifiedS4Hot"),
+    ("Ya_hotHead", "QuartoCNNAutoregUnifiedS4Hot"),
+    ("Yb_hotChamp", "QuartoCNNAutoregUnifiedS4Hot"),
+    ("Yc_nStates", "QuartoCNNAutoregUnifiedS4Hot"),
     ("Ta_minimaxSelect", "QuartoCNNAutoregUnifiedS4"),
     ("Ve_oracleAblation", "QuartoCNNAutoregUnifiedS4"),
     ("S4", "QuartoCNNAutoregUnifiedS4"),

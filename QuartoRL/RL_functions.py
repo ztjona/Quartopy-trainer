@@ -245,6 +245,125 @@ def _hot_piece_mask(
     return mask
 
 
+# ──────────────────────────────────────────────────────────────────────
+# Z-series: fast bit-attribute win engine + depth-3 trap label
+# ──────────────────────────────────────────────────────────────────────
+# A piece is 4 binary attributes packed into an int; a full line wins iff its
+# four pieces share a 1-bit or a 0-bit. Boards are 16-int lists indexed by
+# position index (the indexing of _valid_position_mask), -1 = empty. Pure
+# Python ints: much faster than Board put/check_win round-trips, and no torch
+# RNG is touched (λ=0 runs must stay bit-identical to pre-Z runs).
+
+_ZLINES_BY_CELL: dict[bool, tuple[tuple[tuple[int, ...], ...], ...]] = {}
+_ZPIECE_ATTRS: list[int] = []
+
+
+def _piece_attrs() -> list[int]:
+    """Attribute bit-pack of each piece index 0..15 (cached)."""
+    if not _ZPIECE_ATTRS:
+        from quartopy import Piece
+
+        for i in range(16):
+            v = Piece.from_index(i).vectorize().reshape(-1).astype(int)
+            _ZPIECE_ATTRS.append(int(v[0] | (v[1] << 1) | (v[2] << 2) | (v[3] << 3)))
+    return _ZPIECE_ATTRS
+
+
+def _lines_by_cell(mode_2x2: bool) -> tuple[tuple[tuple[int, ...], ...], ...]:
+    """For each position index, the winning lines (as position indices) through it."""
+    mode_2x2 = bool(mode_2x2)
+    if mode_2x2 not in _ZLINES_BY_CELL:
+        ref = Board("zlines", storage=False, rows=4, cols=4)
+        idx_of = {tuple(ref.get_position_index(i)): i for i in range(16)}
+        rc_lines = [[(r, c) for c in range(4)] for r in range(4)]
+        rc_lines += [[(r, c) for r in range(4)] for c in range(4)]
+        rc_lines += [[(i, i) for i in range(4)], [(i, 3 - i) for i in range(4)]]
+        if mode_2x2:
+            rc_lines += [
+                [(r, c), (r, c + 1), (r + 1, c), (r + 1, c + 1)]
+                for r in range(3)
+                for c in range(3)
+            ]
+        lines = [tuple(idx_of[rc] for rc in line) for line in rc_lines]
+        _ZLINES_BY_CELL[mode_2x2] = tuple(
+            tuple(line for line in lines if i in line) for i in range(16)
+        )
+    return _ZLINES_BY_CELL[mode_2x2]
+
+
+def _fast_wins(cells: list[int], a: int, cell: int, lines_by_cell) -> bool:
+    """True if placing a piece with attributes ``a`` at empty ``cell`` completes a line."""
+    for line in lines_by_cell[cell]:
+        and1 = and0 = 0xF
+        for x in line:
+            v = a if x == cell else cells[x]
+            if v < 0:
+                break
+            and1 &= v
+            and0 &= ~v & 0xF
+        else:
+            if and1 or and0:
+                return True
+    return False
+
+
+def _fast_hot(cells: list[int], a: int, lines_by_cell) -> bool:
+    """True if the piece ``a`` has an immediate winning placement (giving it loses)."""
+    return any(cells[e] < 0 and _fast_wins(cells, a, e, lines_by_cell) for e in range(16))
+
+
+def _board_attr_cells(board_state: str) -> list[int]:
+    """Serialized board -> 16 attribute ints by position index (-1 = empty)."""
+    from quartopy import Piece
+
+    board = Board.serialized_2_board(board_state)
+    attrs = _piece_attrs()
+    cells = [-1] * 16
+    for idx in range(16):
+        r, c = board.get_position_index(idx)
+        p = board.board[r][c]
+        if isinstance(p, Piece):
+            cells[idx] = attrs[int(p.index())]
+    return cells
+
+
+def _trap_cells(
+    cells: list[int], offered_piece: int, available_pieces, mode_2x2: bool
+) -> np.ndarray:
+    """Depth-3 trap label over position indices (see :func:`_trap_cell_mask`)."""
+    mask = np.zeros(16, dtype=np.float32)
+    if offered_piece is None or offered_piece < 0 or not available_pieces:
+        return mask
+    lbc = _lines_by_cell(mode_2x2)
+    attrs = _piece_attrs()
+    a = attrs[int(offered_piece)]
+    remaining = [attrs[int(q)] for q in available_pieces]
+    cells = list(cells)
+    for e in range(16):
+        if cells[e] >= 0 or _fast_wins(cells, a, e, lbc):
+            continue
+        cells[e] = a
+        if all(_fast_hot(cells, q, lbc) for q in remaining):
+            mask[e] = 1.0
+        cells[e] = -1
+    return mask
+
+
+def _trap_cell_mask(
+    board_state: str, offered_piece: int, available_pieces, mode_2x2: bool
+) -> np.ndarray:
+    """16-d place-action mask: 1 at empty cells where placing ``offered_piece``
+    does not win and leaves EVERY remaining piece hot, i.e. the placer's own next
+    give is forced to hand the opponent a win (a depth-3 zugzwang: place -> my
+    give -> opponent's winning place). Winning cells are 0; all-zeros when the
+    remaining pool is empty. Indexed by position index, matching
+    :func:`_valid_position_mask`. Frozen trap target for the Z-series trap head.
+    """
+    return _trap_cells(
+        _board_attr_cells(board_state), offered_piece, available_pieces, mode_2x2
+    )
+
+
 def _actor_outcome(player_pos: str, match_result: str) -> float:
     if match_result == "Tie":
         return 0.0
@@ -459,6 +578,7 @@ def gen_experience(
     select_oracle=None,
     emit_place_win: bool = False,
     emit_hot_mask: bool = False,
+    emit_trap_mask: bool = False,
 ) -> TensorDict | tuple[TensorDict, list[tuple[Board, Board]]]:
     """
     Generates experience by having two bots play against each other. The experience is returned as a TensorDict.
@@ -527,6 +647,7 @@ def gen_experience(
             select_oracle=select_oracle,
             emit_place_win=emit_place_win,
             emit_hot_mask=emit_hot_mask,
+            emit_trap_mask=emit_trap_mask,
         )
     if select_oracle is not None and TRANSITION_SCHEMA == TRANSITION_SCHEMA_JOINT:
         raise NotImplementedError(
@@ -882,6 +1003,7 @@ def gen_experience_unified_autoreg(
     select_oracle=None,
     emit_place_win: bool = False,
     emit_hot_mask: bool = False,
+    emit_trap_mask: bool = False,
 ):
     """Generate phase-decoupled transitions with phase-stable 32-d aux.
 
@@ -1001,6 +1123,8 @@ def gen_experience_unified_autoreg(
                         "target_sel_minimax_mask": target_sel_minimax_mask,
                         "target_place_win": np.zeros(16, dtype=np.float32),
                         "target_hot_piece": target_hot_piece,
+                        "target_trap_cell": np.zeros(16, dtype=np.float32),
+                        "_trap_args": None,
                     }
                 )
                 joint_state_index += 1
@@ -1063,6 +1187,15 @@ def gen_experience_unified_autoreg(
                         "target_sel_minimax_mask": np.zeros(16, dtype=np.float32),
                         "target_place_win": target_place_win,
                         "target_hot_piece": np.zeros(16, dtype=np.float32),
+                        # Z-series trap label: computed after the n_last_states
+                        # cutoff (most place rows are discarded), from a frozen
+                        # copy of the pool the placer will give from next.
+                        "target_trap_cell": np.zeros(16, dtype=np.float32),
+                        "_trap_args": (
+                            (state_board, pending_piece, tuple(sorted(available_pieces)))
+                            if emit_trap_mask
+                            else None
+                        ),
                     }
                 )
 
@@ -1096,6 +1229,9 @@ def gen_experience_unified_autoreg(
                 done=row["done"],
                 steps_to_terminal=steps_to_terminal,
             )
+            trap_args = row.pop("_trap_args", None)
+            if trap_args is not None:
+                row["target_trap_cell"] = _trap_cell_mask(*trap_args, mode_2x2)
 
             if COLLECT_BOARDS:
                 boards.append(
@@ -1175,6 +1311,10 @@ def gen_experience_unified_autoreg(
             ),
             "target_hot_piece": torch.tensor(
                 np.stack(p_all["target_hot_piece"].to_list()),
+                dtype=torch.float32,
+            ),
+            "target_trap_cell": torch.tensor(
+                np.stack(p_all["target_trap_cell"].to_list()),
                 dtype=torch.float32,
             ),
         },
@@ -1736,3 +1876,85 @@ def hot_head_aux_loss(
         logits, hot, reduction="none"
     )
     return lambda_hot * (bce * legal).sum() / legal.sum().clamp_min(1.0)
+
+
+def illegal_forfeit_aux_loss(
+    policy_net: NN_abstract,
+    exp_batch: TensorDict,
+    *,
+    lambda_illegal: float = 0.0,
+    forfeit_value: float = -1.0,
+) -> torch.Tensor:
+    """Z-series lever L: forfeit target on illegal action slots (default no-op).
+
+    An illegal move would be a terminal loss for the mover, so its Bellman target
+    is exactly ``forfeit_value`` (-1, no bootstrap). This applies
+    ``SmoothL1(q, forfeit_value)`` to every illegal slot of the row's *own* head
+    (``Q_place`` on PLACE rows, ``Q_select`` on SELECT rows), normalised by the
+    number of illegal slots in the batch so late-game rows (up to 15 illegal
+    cells) cannot swamp the term. Legal slots, the TD bootstrap
+    (``_masked_max``), the oracle mask and every other aux loss are untouched.
+    See ``docs/diary/2026-09-13_z-legality-trap-proposal.md`` §2.1.
+
+    Strict no-op when ``lambda_illegal <= 0``: returns before any forward pass,
+    so no dropout RNG is consumed and λ=0 runs stay bit-identical to pre-Z runs.
+    """
+    device = next(policy_net.parameters()).device
+    total = torch.zeros((), device=device)
+    if lambda_illegal <= 0.0:
+        return total
+
+    phase = exp_batch["phase"].to(device=device, dtype=torch.int64)
+    illegal = 1.0 - exp_batch["valid_mask"].to(device).float()
+    if not bool((illegal > 0).any()):
+        return total
+
+    q_place_all, q_select_all = policy_net(
+        exp_batch["state_board"], exp_batch["state_aux"], phase=phase
+    )
+    q = torch.where((phase == PHASE_SELECT).unsqueeze(1), q_select_all, q_place_all)
+    elt = torch.nn.functional.smooth_l1_loss(
+        q, torch.full_like(q, forfeit_value), reduction="none"
+    )
+    return lambda_illegal * (elt * illegal).sum() / illegal.sum().clamp_min(1.0)
+
+
+def trap_head_aux_loss(
+    policy_net: NN_abstract,
+    exp_batch: TensorDict,
+    *,
+    lambda_trap: float = 0.0,
+) -> torch.Tensor:
+    """Z-series lever T: auxiliary depth-3 trap BCE on the model's ``fc_trap`` head.
+
+    The place-side twin of :func:`hot_head_aux_loss`: a dense per-cell
+    ``BCEWithLogits`` between ``policy_net.trap_logits(state_board, state_aux)``
+    and the frozen ``target_trap_cell`` mask (1 = placing here leaves every
+    remaining give hot), restricted to PLACE rows and legal (empty) cells. The
+    head is a training-time scaffold that shapes the shared trunk; it is not
+    consulted at inference. Returns exactly ``0`` when off, when the model has
+    no trap head, when the target is absent, or when the batch has no PLACE
+    rows. Does its own forward, matching :func:`hot_head_aux_loss`.
+    """
+    device = next(policy_net.parameters()).device
+    total = torch.zeros((), device=device)
+    if lambda_trap <= 0.0 or not hasattr(policy_net, "trap_logits"):
+        return total
+    if "target_trap_cell" not in set(exp_batch.keys()):
+        return total
+
+    phase = exp_batch["phase"].to(torch.int64)
+    place_mask = phase == PHASE_PLACE
+    if not bool(place_mask.any()):
+        return total
+
+    sb = exp_batch["state_board"][place_mask]
+    sa = exp_batch["state_aux"][place_mask]
+    trap = exp_batch["target_trap_cell"][place_mask].to(device).float()
+    legal = exp_batch["valid_mask"][place_mask].to(device).float()
+
+    logits = policy_net.trap_logits(sb, sa)
+    bce = torch.nn.functional.binary_cross_entropy_with_logits(
+        logits, trap, reduction="none"
+    )
+    return lambda_trap * (bce * legal).sum() / legal.sum().clamp_min(1.0)

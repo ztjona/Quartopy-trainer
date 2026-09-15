@@ -88,6 +88,11 @@ from QuartoRL.RL_functions import (  # noqa: E402
     PHASE_SELECT,
     UNIFIED_AUX_DIM,
     gen_experience_unified_autoreg,
+    _fast_hot,
+    _fast_wins,
+    _lines_by_cell,
+    _piece_attrs,
+    _trap_cells,
 )
 from bot.CNN_unified_bot import Quarto_bot as Quarto_unified_bot  # noqa: E402
 
@@ -653,6 +658,129 @@ def run_tests_de(
 
 
 # ──────────────────────────────────────────────────────────────────────
+# Tests F / G  (Z-series: raw legality, depth-3 trap avoidance)
+# ──────────────────────────────────────────────────────────────────────
+
+# Pieces-on-board buckets for Test F (the interpretability repo's buckets).
+_F_BUCKETS = (("1_4", 1, 4), ("5_8", 5, 8), ("9_12", 9, 12), ("13_15", 13, 15))
+
+
+def _encoding_attr_cells(state_board: np.ndarray) -> list[int]:
+    """(16, 4, 4) one-hot board -> 16 attribute ints by cell index r*4+c (-1 = empty)."""
+    attrs = _piece_attrs()
+    cells = [-1] * 16
+    for r in range(4):
+        for c in range(4):
+            channels = np.flatnonzero(state_board[:, r, c])
+            if len(channels):
+                cells[r * 4 + c] = attrs[int(channels[0])]
+    return cells
+
+
+def _f_accumulate(acc: dict, n_pieces: int, illegal: bool) -> None:
+    for key, lo, hi in (("all", 0, 16),) + _F_BUCKETS:
+        if lo <= n_pieces <= hi:
+            acc.setdefault(key, [0, 0])
+            acc[key][0] += 1
+            acc[key][1] += int(illegal)
+
+
+def _f_summary(acc: dict, n_forced: int) -> dict:
+    def _rate(key):
+        n, k = acc.get(key, [0, 0])
+        return {"n": n, "n_illegal_top1": k, "rate": (k / n) if n else None}
+
+    out = _rate("all")
+    out["n_forced_excluded"] = n_forced
+    out["by_pieces"] = {key: _rate(key) for key, _, _ in _F_BUCKETS}
+    return out
+
+
+@torch.no_grad()
+def run_tests_fg(
+    net: torch.nn.Module,
+    place_states: list[_PlaceState],
+    select_states: list[_SelectState],
+    mode_2x2: bool = True,
+) -> dict:
+    """Test F (raw illegal top-1 per head) and Test G (depth-3 trap avoidance).
+
+    **F** reads the *unmasked* argmax of each head. A place top-1 is illegal if
+    the cell is occupied; a select top-1 is illegal if the piece is not in
+    storage. Forced-lost positions are excluded, as the interpretability memo
+    specifies (place: every legal cell is a trap and none wins; select: every
+    available piece is hot), because there every legal value sits just above a
+    forfeit (~-0.98 vs -1).
+
+    **G** is the place-side twin of Test B. Over PLACE states with no winning
+    cell and at least one trap cell *and* one safe cell, does
+    ``argmax Q_place[legal]`` avoid every trap? ``trap_rate = 1 - accuracy``.
+    Traps come from ``_trap_cells``, the same function that builds the training
+    label, so the gate and the label cannot drift apart.
+    Eval-mode forwards only (no dropout, no RNG), so it is safe inside the live
+    training audit.
+    """
+    lbc = _lines_by_cell(mode_2x2)
+    attrs = _piece_attrs()
+
+    f_place: dict = {}
+    f_select: dict = {}
+    f_place_forced = f_select_forced = 0
+    g_total = g_trap = g_all_trap = 0
+
+    for ps in place_states:
+        cells = _encoding_attr_cells(ps.state_board)
+        empties = [e for e in range(16) if cells[e] < 0]
+        offered_vec = ps.state_aux[:16]
+        if not empties or not offered_vec.any():
+            continue
+        offered = int(np.argmax(offered_vec))
+        available = [i for i in range(16) if ps.state_aux[16 + i] > 0.5]
+        wins = {e for e in empties if _fast_wins(cells, attrs[offered], e, lbc)}
+        trap_mask = _trap_cells(cells, offered, available, mode_2x2)
+        traps = {e for e in empties if trap_mask[e] > 0}
+        safe = [e for e in empties if e not in wins and e not in traps]
+        q = _q_place_single(net, ps.state_board, ps.state_aux)
+
+        if not wins and traps and not safe:
+            f_place_forced += 1
+            g_all_trap += 1
+        else:
+            _f_accumulate(f_place, 16 - len(empties), cells[int(np.argmax(q))] >= 0)
+        if not wins and traps and safe:
+            g_total += 1
+            chosen = max(empties, key=lambda e: q[e])
+            g_trap += int(chosen in traps)
+
+    for ss in select_states:
+        cells = _encoding_attr_cells(ss.state_board)
+        available = [i for i in range(16) if ss.state_aux[16 + i] > 0.5]
+        if not available:
+            continue
+        hot = [p for p in available if _fast_hot(cells, attrs[p], lbc)]
+        if len(hot) == len(available):
+            f_select_forced += 1
+            continue
+        q = _q_select_single(net, ss.state_board, ss.state_aux)
+        n_pieces = sum(1 for v in cells if v >= 0)
+        _f_accumulate(f_select, n_pieces, int(np.argmax(q)) not in available)
+
+    return {
+        "test_F_raw_illegal_top1": {
+            "place": _f_summary(f_place, f_place_forced),
+            "select": _f_summary(f_select, f_select_forced),
+        },
+        "test_G_trap_avoidance": {
+            "n_decisive": g_total,
+            "n_chose_trap": g_trap,
+            "trap_rate": (g_trap / g_total) if g_total else None,
+            "accuracy": (1 - g_trap / g_total) if g_total else None,
+            "n_all_trap_skipped": g_all_trap,
+        },
+    }
+
+
+# ──────────────────────────────────────────────────────────────────────
 # Single-experiment driver
 # ──────────────────────────────────────────────────────────────────────
 
@@ -707,6 +835,9 @@ def audit_experiment(
         print("Running Tests D / E …")
         de = run_tests_de(net, place_states, batch_size=batch_size)
 
+        print("Running Tests F / G …")
+        fg = run_tests_fg(net, place_states, select_states)
+
         record = {
             "schema_version": 1,
             "timestamp": datetime.now(tz=timezone.utc).isoformat(),
@@ -721,6 +852,7 @@ def audit_experiment(
             "elapsed_seconds": round(time.time() - t0, 1),
             **abc,
             **de,
+            **fg,
         }
 
         out_path = _emit_jsonl(exp_name, record)
@@ -772,6 +904,16 @@ def _print_summary(record: dict) -> None:
           f"survival_ratio={_fmt(dp.get('survival_ratio'))}")
     print(f"    E  entropy all / late           : "
           f"{_fmt(e_all.get('mean_entropy_nats'))} / {_fmt(e_late.get('mean_entropy_nats'))}")
+    f = record.get("test_F_raw_illegal_top1", {})
+    if f:
+        fp, fs = f.get("place", {}), f.get("select", {})
+        print(f"    F  raw illegal top-1 place/sel : "
+              f"{_fmt(fp.get('rate'))} / {_fmt(fs.get('rate'))}"
+              f"  (forced excluded {fp.get('n_forced_excluded', 0)}/{fs.get('n_forced_excluded', 0)})")
+    g = record.get("test_G_trap_avoidance", {})
+    if g:
+        print(f"    G  trap rate (place, depth-3)  : {_fmt(g.get('trap_rate'))}"
+              f"  (n={g.get('n_decisive', 0)}, all-trap skipped {g.get('n_all_trap_skipped', 0)})")
 
 
 # ──────────────────────────────────────────────────────────────────────

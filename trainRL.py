@@ -25,6 +25,7 @@ from models.CNN_autoreg_sa import (
     QuartoCNNAutoregUnifiedS2,
     QuartoCNNAutoregUnifiedS4,
     QuartoCNNAutoregUnifiedS4Hot,
+    QuartoCNNAutoregUnifiedS4HotTrap,
 )
 from QuartoRL import (
     gen_experience,
@@ -33,6 +34,8 @@ from QuartoRL import (
     DQN_training_step,
     win_margin_aux_loss,
     hot_head_aux_loss,
+    illegal_forfeit_aux_loss,
+    trap_head_aux_loss,
     plot_win_rate,
     plot_loss,
     plot_grad_norm,
@@ -260,6 +263,17 @@ EMIT_PLACE_WIN = LAMBDA_PLACE_WIN > 0.0
 EMIT_HOT_MASK = (LAMBDA_SEL_MARGIN > 0.0) or (LAMBDA_HOT > 0.0)
 
 # ###########################
+# Z-series levers (default OFF — see docs/diary/2026-09-13_z-legality-trap-proposal.md).
+#   L (legality): forfeit target Q(s, illegal a) -> -1 on the row's own head.
+#   T (trap head): aux BCE on the depth-3 trap label (placing here leaves every
+#                  remaining give hot). Requires QuartoCNNAutoregUnifiedS4HotTrap.
+# Both are strict no-ops at 0.0 (no forward pass, no RNG), so λ=0 reproduces
+# the Yb runs bit-for-bit.
+LAMBDA_ILLEGAL = 0.0
+LAMBDA_TRAP = 0.0
+EMIT_TRAP_MASK = LAMBDA_TRAP > 0.0
+
+# ###########################
 # The bot at the end of each epoch will be evaluated against a limited number of rivals known as BASELINES.
 BASELINES = [
     {
@@ -315,6 +329,10 @@ logger.info(
     f"WIN_MARGIN={WIN_MARGIN} "
     f"(EMIT_PLACE_WIN={EMIT_PLACE_WIN}, EMIT_HOT_MASK={EMIT_HOT_MASK})"
 )
+logger.info(
+    f"Z-levers: LAMBDA_ILLEGAL={LAMBDA_ILLEGAL}, LAMBDA_TRAP={LAMBDA_TRAP} "
+    f"(EMIT_TRAP_MASK={EMIT_TRAP_MASK})"
+)
 
 # ###########################
 # Unpack baselines into rivals for evaluation
@@ -345,6 +363,11 @@ logger.info(f"Using device: {device}")
 policy_net = ARCHITECTURE()
 target_net = ARCHITECTURE()
 logger.info(f"Architecture: {policy_net.name}")
+if LAMBDA_TRAP > 0.0 and not hasattr(policy_net, "trap_logits"):
+    raise ValueError(
+        "LAMBDA_TRAP > 0 requires a model with a trap head "
+        f"(QuartoCNNAutoregUnifiedS4HotTrap); got {policy_net.name}."
+    )
 
 # Move models to device
 policy_net.to(device)
@@ -373,6 +396,94 @@ target_net.load_state_dict(policy_net.state_dict())
 
 CKPT_NAME_GEN = lambda epoch: f"{EXPERIMENT_NAME}_E_{epoch:04d}"
 policy_net.export_model(CKPT_NAME_GEN(0), CHECKPOINT_FOLDER)
+
+
+def _write_run_meta() -> str:
+    """Provenance next to the checkpoints: config, seed, code/library versions,
+    loss weights and an explicit legality-masking record (Z0-f). Touches no
+    torch RNG."""
+    import json as _json
+    import subprocess as _sp
+    from importlib import metadata as _md
+
+    def _jsonable(v):
+        if v is None or isinstance(v, (bool, int, float, str)):
+            return v
+        if isinstance(v, type):
+            return v.__name__
+        if isinstance(v, (list, tuple)):
+            return [_jsonable(x) for x in v]
+        if isinstance(v, dict):
+            return {str(k): _jsonable(x) for k, x in v.items()}
+        return repr(v)
+
+    def _version(pkg):
+        try:
+            return _md.version(pkg)
+        except Exception:
+            return None
+
+    try:
+        commit = _sp.run(
+            ["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+        ).stdout.strip()
+        dirty = bool(
+            _sp.run(
+                ["git", "status", "--porcelain", "--untracked-files=no"],
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+        )
+    except Exception:
+        commit, dirty = None, None
+
+    meta = {
+        "experiment": EXPERIMENT_NAME,
+        "seed": SEED,
+        "epochs": EPOCHS,
+        "architecture": policy_net.name,
+        "architecture_class": ARCHITECTURE.__name__,
+        "git_commit": commit,
+        "git_dirty_tracked_files": dirty,
+        "versions": {
+            "torch": torch.__version__,
+            "quartopy": _version("quartopy"),
+            "torchrl": _version("torchrl"),
+            "tensordict": _version("tensordict"),
+        },
+        "loss_terms": {
+            "DECOUPLED_TARGET_STYLE": DECOUPLED_TARGET_STYLE,
+            "MINIMAX_SELECT_DEPTH": MINIMAX_SELECT_DEPTH,
+            "LOSS_ALPHA_PLACE": LOSS_ALPHA_PLACE,
+            "LOSS_ALPHA_SELECT": LOSS_ALPHA_SELECT,
+            "LAMBDA_PLACE_WIN": LAMBDA_PLACE_WIN,
+            "LAMBDA_SEL_MARGIN": LAMBDA_SEL_MARGIN,
+            "LAMBDA_HOT": LAMBDA_HOT,
+            "LAMBDA_ILLEGAL": LAMBDA_ILLEGAL,
+            "LAMBDA_TRAP": LAMBDA_TRAP,
+        },
+        "legal_masking": {
+            "td_target_max_over_legal": True,
+            "select_oracle_loss_legal_mask": True,
+            "hot_loss_legal_mask": True,
+            "place_win_hinge_legal_only": True,
+            "trap_loss_legal_mask": True,
+            "illegal_forfeit_weight": LAMBDA_ILLEGAL,
+            "inference_bot_filters_illegal": True,
+        },
+        "config": {
+            k: _jsonable(v)
+            for k, v in globals().items()
+            if k.isupper() and not k.startswith("_")
+        },
+    }
+    meta_path = path.join(CHECKPOINT_FOLDER, f"{EXPERIMENT_NAME}.meta.json")
+    with open(meta_path, "w") as _f:
+        _json.dump(meta, _f, indent=2)
+    return meta_path
+
+
+logger.info(f"Run metadata written to {_write_run_meta()}")
 
 # ###########################
 replay_buffer = ReplayBuffer(
@@ -405,6 +516,8 @@ loss_data: dict[str, list[float | int]] = {
     "loss_place_values": [],  # SmoothL1(q_place, target_place), unweighted (NaN if absent this step)
     "loss_select_values": [],  # SmoothL1(q_select, target_select), unweighted (NaN if absent this step)
     "loss_hot_values": [],  # LAMBDA_HOT * BCE(hot_logits, target_hot_piece), weighted (NaN if off this step)
+    "loss_illegal_values": [],  # LAMBDA_ILLEGAL * SmoothL1(q_illegal, -1), weighted (NaN if off)
+    "loss_trap_values": [],  # LAMBDA_TRAP * BCE(trap_logits, target_trap_cell), weighted (NaN if off)
     "epoch_values": [],  # iter value at the end of each epoch
 }  # to track loss values during training
 grad_norm_data: dict[str, list[float | int]] = {
@@ -428,24 +541,44 @@ live_audit_jsonl_path: str | None = None
 if LIVE_AUDIT_ENABLED and TRANSITION_SCHEMA == "unified_autoreg":
     try:
         import sys as _sys
-        _audit_dir = path.join(path.dirname(path.abspath(__file__)), "analysis", "competence_audit")
+        import random as _random
+        import numpy as _np
+
+        # Generated sweep scripts live in train_scripts/, one level below the
+        # repo root; resolving from __file__ alone silently disabled this audit
+        # for every run_trains.py run up to the Y-series.
+        _audit_root = path.dirname(path.abspath(__file__))
+        if path.basename(_audit_root) == "train_scripts":
+            _audit_root = path.dirname(_audit_root)
+        _audit_dir = path.join(_audit_root, "analysis", "competence_audit")
         if _audit_dir not in _sys.path:
             _sys.path.insert(0, _audit_dir)
         from audit import sample_states as _audit_sample_states  # type: ignore
         from audit import run_tests_abc as _audit_run_tests_abc  # type: ignore
+        from audit import run_tests_fg as _audit_run_tests_fg  # type: ignore
 
         logger.info(
             f"Vc: sampling {LIVE_AUDIT_N_STATES} held-out audit states "
             f"(seed={LIVE_AUDIT_SEED})…"
         )
-        live_audit_place_states, live_audit_select_states = _audit_sample_states(
-            policy_net,
-            n_states=LIVE_AUDIT_N_STATES,
-            mode_2x2=mode_2x2,
-            n_last_states=N_LAST_STATES_INIT,
-            temperature=TEMPERATURE_EXPLORE,
-            seed=LIVE_AUDIT_SEED,
-        )
+        # sample_states reseeds torch/numpy with LIVE_AUDIT_SEED. Restore every
+        # RNG afterwards so enabling the audit cannot change the training
+        # trajectory (λ=0 runs must stay bit-identical to the Yb runs, which
+        # trained with this audit disabled).
+        _rng_snapshot = (torch.get_rng_state(), _np.random.get_state(), _random.getstate())
+        try:
+            live_audit_place_states, live_audit_select_states = _audit_sample_states(
+                policy_net,
+                n_states=LIVE_AUDIT_N_STATES,
+                mode_2x2=mode_2x2,
+                n_last_states=N_LAST_STATES_INIT,
+                temperature=TEMPERATURE_EXPLORE,
+                seed=LIVE_AUDIT_SEED,
+            )
+        finally:
+            torch.set_rng_state(_rng_snapshot[0])
+            _np.random.set_state(_rng_snapshot[1])
+            _random.setstate(_rng_snapshot[2])
         live_audit_jsonl_path = path.join(
             RESULTS_FOLDER, f"{EXPERIMENT_NAME}.live_audit.jsonl"
         )
@@ -477,6 +610,14 @@ def _run_live_audit(epoch_1based: int) -> None:
             live_audit_place_states,
             live_audit_select_states,
         )
+        # Z-series: raw illegal top-1 (F) and depth-3 trap avoidance (G).
+        # Eval-mode forwards only — no RNG, safe for bit-exact λ=0 reuse.
+        fg_record = _audit_run_tests_fg(
+            policy_net,
+            live_audit_place_states,
+            live_audit_select_states,
+            mode_2x2=mode_2x2,
+        )
         if _was_training:
             policy_net.train()
         out = {
@@ -487,16 +628,26 @@ def _run_live_audit(epoch_1based: int) -> None:
             "test_B_losing_piece_avoidance": ab_record.get(
                 "test_B_losing_piece_avoidance"
             ),
+            "test_F_raw_illegal_top1": fg_record.get("test_F_raw_illegal_top1"),
+            "test_G_trap_avoidance": fg_record.get("test_G_trap_avoidance"),
         }
         import json as _json
+        import os as _os
+        # RESULTS_FOLDER is otherwise first created at the FREQ_EPOCH_SAVING
+        # summary write, long after the first live audit.
+        _os.makedirs(path.dirname(live_audit_jsonl_path), exist_ok=True)
         with open(live_audit_jsonl_path, "a") as _f:
             _f.write(_json.dumps(out) + "\n")
+        _fmt3 = lambda v: "None" if v is None else f"{v:.3f}"
         a_acc = (out["test_A_winning_placement"] or {}).get("accuracy")
         b_acc = (out["test_B_losing_piece_avoidance"] or {}).get("accuracy")
+        f_rec = out["test_F_raw_illegal_top1"] or {}
+        f_place = (f_rec.get("place") or {}).get("rate")
+        f_select = (f_rec.get("select") or {}).get("rate")
+        g_trap = (out["test_G_trap_avoidance"] or {}).get("trap_rate")
         logger.info(
-            f"Vc audit @ epoch {epoch_1based}: "
-            f"A={a_acc if a_acc is None else f'{a_acc:.3f}'}  "
-            f"B={b_acc if b_acc is None else f'{b_acc:.3f}'}"
+            f"Vc audit @ epoch {epoch_1based}: A={_fmt3(a_acc)}  B={_fmt3(b_acc)}  "
+            f"F(place/select)={_fmt3(f_place)}/{_fmt3(f_select)}  G(trap)={_fmt3(g_trap)}"
         )
     except Exception as _exc:
         logger.warning(f"Vc audit @ epoch {epoch_1based} failed: {_exc}")
@@ -568,6 +719,7 @@ for e in tqdm(
             select_oracle=SELECT_ORACLE,
             emit_place_win=EMIT_PLACE_WIN,
             emit_hot_mask=EMIT_HOT_MASK,
+            emit_trap_mask=EMIT_TRAP_MASK,
         )
 
         # ---- GENERATE ENDGAME EXPERIENCE (anchoring) ----
@@ -585,6 +737,7 @@ for e in tqdm(
                 select_oracle=SELECT_ORACLE,
                 emit_place_win=EMIT_PLACE_WIN,
                 emit_hot_mask=EMIT_HOT_MASK,
+                emit_trap_mask=EMIT_TRAP_MASK,
             )
             endgame_replay_buffer.extend(endgame_exp)  # type: ignore
     else:
@@ -711,6 +864,25 @@ for e in tqdm(
             )
             loss = loss + L_hot
 
+        # Z-series levers (strict no-ops at λ=0: no forward pass, no RNG).
+        # L: forfeit target on illegal slots; T: depth-3 trap BCE head.
+        L_illegal = None
+        if LAMBDA_ILLEGAL > 0.0:
+            L_illegal = illegal_forfeit_aux_loss(
+                policy_net,
+                exp_batch,  # type: ignore
+                lambda_illegal=LAMBDA_ILLEGAL,
+            )
+            loss = loss + L_illegal
+        L_trap = None
+        if LAMBDA_TRAP > 0.0:
+            L_trap = trap_head_aux_loss(
+                policy_net,
+                exp_batch,  # type: ignore
+                lambda_trap=LAMBDA_TRAP,
+            )
+            loss = loss + L_trap
+
         loss_data["loss_values"].append(loss.item())
         loss_data["loss_place_values"].append(
             float(L_place.item()) if L_place is not None else float("nan")
@@ -720,6 +892,12 @@ for e in tqdm(
         )
         loss_data["loss_hot_values"].append(
             float(L_hot.item()) if L_hot is not None else float("nan")
+        )
+        loss_data["loss_illegal_values"].append(
+            float(L_illegal.item()) if L_illegal is not None else float("nan")
+        )
+        loss_data["loss_trap_values"].append(
+            float(L_trap.item()) if L_trap is not None else float("nan")
         )
 
         # Optimize the model
@@ -913,6 +1091,9 @@ for e in tqdm(
                 "LAMBDA_PLACE_WIN": LAMBDA_PLACE_WIN,
                 "LAMBDA_SEL_MARGIN": LAMBDA_SEL_MARGIN,
                 "LAMBDA_HOT": LAMBDA_HOT,
+                "LAMBDA_ILLEGAL": LAMBDA_ILLEGAL,
+                "LAMBDA_TRAP": LAMBDA_TRAP,
+                "SEED": SEED,
                 "WIN_MARGIN": WIN_MARGIN,
                 "BATCH_SIZE": BATCH_SIZE,
                 "EPOCHS": EPOCHS,

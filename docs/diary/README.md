@@ -49,6 +49,7 @@ which experiment uses it.
 | 2026-05-08 | [unified-aux-trunk](2026-05-08_unified-aux-trunk.md) | 32-d phase-stable aux + `unified_autoreg` schema. Substrate of OA series. |
 | 2026-05-11 | [qc-no-mask](2026-05-11_qc-no-mask.md) | QC architecture: wider fc1, auxiliary legality head, no inference mask. Substrate of Q-series. |
 | 2026-05-14 | [qselect-target-rethink](2026-05-14_qselect-target-rethink.md) | Q_select target may be noisy; proposes minimax-oracle distillation. Substrate of T-series (proposed). |
+| 2026-09-13 | [z-legality-trap-proposal](2026-09-13_z-legality-trap-proposal.md) | **Proposed** Z-series: forfeit target on illegal slots (legality pair) + depth-3 trap aux head (forced floor); MinimaxBot perspective bug; trainer determinism ⇒ Yb runs reused as controls. |
 
 ## How agents should use this folder
 

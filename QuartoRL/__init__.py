@@ -3,6 +3,8 @@ from .RL_functions import (
     DQN_training_step,
     win_margin_aux_loss,
     hot_head_aux_loss,
+    illegal_forfeit_aux_loss,
+    trap_head_aux_loss,
     TRANSITION_SCHEMA_JOINT,
     TRANSITION_SCHEMA_DECOUPLED_AUTOREG,
     TRANSITION_SCHEMA_UNIFIED_AUTOREG,

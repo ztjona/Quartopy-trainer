@@ -219,3 +219,36 @@ class QuartoCNNAutoregUnifiedS4Hot(QuartoCNNAutoregUnifiedS4):
         """Raw logits (B, 16) for the depth-1 hot-piece mask (BCE target side)."""
         x = self._shared_trunk(x_board, x_aux)
         return self.fc_hot(x)
+
+
+# ---------------------------------------------------------------------------
+# S4HotTrap: S4Hot + auxiliary depth-3 trap-cell head (place-side safety)
+# ---------------------------------------------------------------------------
+
+
+class QuartoCNNAutoregUnifiedS4HotTrap(QuartoCNNAutoregUnifiedS4Hot):
+    """S4Hot + an auxiliary ``fc_trap`` head predicting the depth-3 trap-cell mask
+    (1 = placing the in-hand piece here leaves every remaining give hot, so the
+    placer's next give is forced).
+
+    The place-side twin of ``fc_hot``: a dense BCE signal that makes the shared
+    trunk encode zugzwang-avoidance, which the unchanged ``fc2_place`` head then
+    reads. ``forward`` is unchanged (still ``(q_place, q_select)``), so every
+    bot and diagnostic works as-is; the head is a training-time scaffold exposed
+    via :meth:`trap_logits` and not consulted at inference. ``fc_trap`` is built
+    after every S4Hot layer, so the shared layers initialise exactly as S4Hot's
+    at the same seed. See ``docs/diary/2026-09-13_z-legality-trap-proposal.md``.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.fc_trap = nn.Linear(self.fc1.out_features, 16)
+
+    @property
+    def name(self) -> str:
+        return "QuartoCNN_autoreg_unified_S4_hot_trap"
+
+    def trap_logits(self, x_board, x_aux) -> torch.Tensor:
+        """Raw logits (B, 16) for the depth-3 trap-cell mask (BCE target side)."""
+        x = self._shared_trunk(x_board, x_aux)
+        return self.fc_trap(x)

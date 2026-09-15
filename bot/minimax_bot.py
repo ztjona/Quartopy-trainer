@@ -83,6 +83,18 @@ class MinimaxBot(BotAI):
         """
         The core Minimax algorithm with Alpha-Beta pruning.
         - is_maximizing_player: True when placing a piece, False when selecting a piece.
+
+        Value convention (fixed 2026-09-14, Z-series):
+        - a PLACE node returns the value for the player who places there;
+        - a SELECT node returns the value for the player who places NEXT (the
+          opponent receiving the piece), which the selector minimises.
+        In Quarto the placer and the following selector are the SAME player, so
+        the place->select edge negates the child's value (and swaps the
+        alpha-beta window). The select->place edge needs no flip. Before the
+        fix that edge was not negated, which inverted PLACE search at depth >= 3
+        (it preferred cells that leave every give losing) and SELECT search at
+        depth >= 4. Depth <= 2, the only depth any oracle was trained with,
+        produced the same scores then as now.
         """
         # --- Base Cases: Game is Over or Depth Limit Reached ---
         # NOTE: ``check_win`` historically returned ``tuple[bool, coords]`` in
@@ -94,14 +106,13 @@ class MinimaxBot(BotAI):
         else:
             won = False
         if won:
-            # If a win is detected, the player who made the LAST move won.
-            # 'is_maximizing_player' is for the CURRENT turn. The winner is the player from the PREVIOUS turn.
-            if is_maximizing_player:
-                # The minimizer (opponent) must have just moved to create this state, which is a win for them.
-                return -100 - depth, None
-            else:
-                # The maximizer (our bot) must have just moved and won.
-                return 100 + depth, None
+            # The LAST placement won. At a PLACE node it was the opponent's,
+            # so the current placer has lost. At a SELECT node it was the
+            # selector's own, so the next placer (whose value a select node
+            # reports) has lost. Either way it is a loss in this node's
+            # perspective. Wins are normally caught when the placement is
+            # tried, so this only fires on already-finished roots.
+            return -100 - depth, None
 
         if game_state.game_board.is_full():
             return 0, None  # Draw
@@ -129,8 +140,11 @@ class MinimaxBot(BotAI):
 
                 new_game_state.pick = True  # Switch to selection phase
 
-                # Now it's the opponent's turn to select a piece (minimizing phase)
-                eval, _ = self._minimax(new_game_state, depth - 1, alpha, beta, False)
+                # The SAME player now selects a piece for the opponent. The
+                # select node reports the opponent's value, so negate it (and
+                # swap the window) to get this placer's value.
+                child, _ = self._minimax(new_game_state, depth - 1, -beta, -alpha, False)
+                eval = -child
                 if eval > max_eval:
                     max_eval = eval
                     best_move = (r_g, c_g)
@@ -221,9 +235,12 @@ class MinimaxBot(BotAI):
                 ev = 100.0 + self.depth  # immediate win
             else:
                 new_state.pick = True
-                ev, _ = self._minimax(
+                # Same player selects next; the select node reports the
+                # opponent's value, so negate it into the placer's value.
+                child, _ = self._minimax(
                     new_state, self.depth - 1, float("-inf"), float("inf"), False
                 )
+                ev = -child
             pos_idx = new_state.game_board.pos2index(r_g, c_g)
             scores[int(pos_idx)] = float(ev)
         return scores, 0

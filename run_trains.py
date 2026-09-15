@@ -123,43 +123,37 @@ MULTI_PARAMS = None
 # Yb(3) λ_hot=1.0 seedB champion (avoidable 0.95%, place intact, λ=2.0 rejected).
 # Block recoverable from git.
 #
-# Yc_nStates — N_LAST_STATES sweep on the CHAMPION recipe (S4Hot, λ_hot=1.0,
-# λ_place_win=0.5, depth-2 minimax oracle always on, endgame anchor kept at
-# ENDGAME_FRACTION=0.5 / N_LAST_STATES_ENDGAME=2). Same code-version as Y (S4Hot),
-# only hyperparameters move → second-letter bump Yb→Yc. 6000-epoch screen; promote
-# the winning N to 10k. Goal: attack the FORCED floor (now ~90% of residual loss)
-# by training the place head on mid-game placement it currently never sees (N=4 is
-# deep-endgame-only). N counts whole moves (estimate_steps_per_match = 2N-1), so
-# N=16 ≈ the full game ("all positions"). Arms {6,8,12,16}; the N=4 control is
-# Ya_hotHead(4)0610_HOT_1.0 @6k (forced 8.72%) — same recipe/protocol, no re-run.
-#   1) N=6   — low-end resolution / cheap-win check just above the champion
-#   2) N=8   — W's D1 optimum; minimal-cost midgame injection
-#   3) N=12  — near-full; W's WR-tradeoff knee
-#   4) N=16  — full game / max midgame coverage
-# Prior (W, Ve recipe): N=8 is the D1 optimum & WR-tied, N≥12 strictly dominated
-# on WR (−1.3–1.5pp) & D1 — but W NEVER measured forced rate. So gate PRIMARILY on
-# the punishing-autopsy FORCED rate (+ raw forced count); guards: avoidable ≤~1%
-# (give wall stays closed), Test-A + missed-win (place intact), WR vs BT/random, D1.
-# A FLAT forced curve across N is itself decisive → the floor is a planning gap,
-# pivot to the forcing-danger aux head. Seed noise on forced ≈0.8pp (Yb seedA↔B);
-# if the cross-N spread is <~1pp, add a confirmation seed at the best N before any
-# promotion. Single SEED=5 across arms (matches the Ya control; isolates the N axis).
-_YC_BASE = {
+# Yc_nStates — N_LAST_STATES sweep on the champion recipe [DONE 2026-06-18 —
+# series-Y.md]. N axis exhausted; N=4 stays the recipe; forced floor unmoved.
+# Block recoverable from git.
+#
+# Z-series — legality forfeit target (L) × depth-3 trap head (T), nested design
+# on the Yb(3) champion recipe. See docs/diary/2026-09-13_z-legality-trap-proposal.md.
+# The trainer is bit-deterministic per seed, so the λ=0 controls are the existing
+# Yb(2) (seed 5) and Yb(3) (seed 7), and arms launch at full length (a screen is
+# just an early checkpoint; losers are stopped, winners continue).
+#   Za_legal : L1T0 — S4Hot + LAMBDA_ILLEGAL (pilot {0.1, 1.0} at seed 7; keep λ*)
+#   Zb_trap  : L1T1 — S4HotTrap + LAMBDA_ILLEGAL=λ* + LAMBDA_TRAP=1.0
+#   then the seed-5 replicates of both. Pass ARCHITECTURE as a bare class name.
+_Z_BASE = {
     "ARCHITECTURE": "QuartoCNNAutoregUnifiedS4Hot",
     "USE_MINIMAX_SELECT_TARGET": True,
     "MINIMAX_SELECT_DEPTH": 2,
     "MINIMAX_DISABLE_AFTER_EPOCH": None,
     "LAMBDA_HOT": 1.0,
     "LAMBDA_PLACE_WIN": 0.5,
-    "SEED": 5,
-    "EPOCHS": "6_000",
+    "N_LAST_STATES_INIT": 4,
+    "EPOCHS": "10_000",
 }
-MULTI_PARAMS = [
-    {**_YC_BASE, "N_LAST_STATES_INIT": 6,  "_label": "N_6"},
-    {**_YC_BASE, "N_LAST_STATES_INIT": 8,  "_label": "N_8"},
-    {**_YC_BASE, "N_LAST_STATES_INIT": 12, "_label": "N_12"},
-    {**_YC_BASE, "N_LAST_STATES_INIT": 16, "_label": "N_16"},
+MULTI_PARAMS = [  # Za_legal pilot (run: python run_trains.py Za_legal)
+    {**_Z_BASE, "LAMBDA_ILLEGAL": 0.1, "SEED": 7, "_label": "ILL_0.1_s7"},
+    {**_Z_BASE, "LAMBDA_ILLEGAL": 1.0, "SEED": 7, "_label": "ILL_1.0_s7"},
 ]
+# Zb_trap (after the pilot picks λ*; run: python run_trains.py Zb_trap):
+# MULTI_PARAMS = [
+#     {**_Z_BASE, "ARCHITECTURE": "QuartoCNNAutoregUnifiedS4HotTrap",
+#      "LAMBDA_ILLEGAL": <λ*>, "LAMBDA_TRAP": 1.0, "SEED": 7, "_label": "TRAP_1.0_s7"},
+# ]
 
 # Path to the original training script
 TRAIN_SCRIPT = "trainRL.py"

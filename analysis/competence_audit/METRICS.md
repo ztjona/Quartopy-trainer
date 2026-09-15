@@ -55,6 +55,8 @@ Cost: minutes on a 2 000-state sample. `unified_autoreg` (32-d aux) only.
 | **D** Q-occupancy gap | `test_D_q_occupancy_gap` (mean, frac>0) | `mean Q_place(empty) − mean Q_place(occupied)`. | `>0` ⇒ learned legality. Often negative — see D′. |
 | **D′** Counterfactual occupancy gap | `test_Dprime_counterfactual_occupancy` | Re-forward with occupied piece-channels zeroed; re-measure the gap at formerly-occupied cells. | `gap_cleared ≈ 0` ⇒ D's negative gap is an **input-driven representation artefact** (ignorable at interp time); `≈ gap_orig` ⇒ genuine head/position bias. |
 | **E** Phase-stratified entropy | `test_E_phase_entropy.by_phase` | Entropy of `softmax(Q_place[legal])`, bucketed by piece count. | Lower late-game entropy ⇒ more decisive endgame. |
+| **F** Raw illegal top-1 *(Z-series, 2026-09-14)* | `test_F_raw_illegal_top1.{place,select}` (`rate`, `by_pieces` 1–4/5–8/9–12/13–15, `n_forced_excluded`) | Fraction of states whose **unmasked** `argmax` over all 16 outputs is illegal (place: occupied cell; select: piece not in storage). Forced-lost states are excluded (place: no winning cell and every legal cell a trap; select: every available piece hot), because there every legal value sits ~0.02 above a −1 forfeit. | **legality gate.** Yb(3) ≈ 70% / 25% (the bot's inference filter hides it). Target for the Z legality lever: < 1% on both heads, every bucket. Comparable to the interpretability repo's Test F. |
+| **G** Trap avoidance *(Z-series, 2026-09-14)* | `test_G_trap_avoidance` (`trap_rate`, `accuracy`, `n_decisive`, `n_all_trap_skipped`) | Over PLACE states with no winning cell and at least one **trap** cell *and* one safe cell: does `argmax Q_place[legal]` avoid every trap? A trap leaves every remaining piece hot, so the placer's next give is forced (depth 3: place → own give → opponent's winning place). `trap_rate = 1 − accuracy`. | **the forced-floor gate** (place-side twin of Test B). Yb(3) in-play trap rate ≈ 26% vs the punisher. Uses `_trap_cells`, the same rule as the Z trap-head training label. |
 
 ### The headline select gate: **hot-give rate** = `1 − test_B_accuracy`
 
@@ -100,6 +102,13 @@ only question is whether a safe alternative existed at that give.
 | `n_safe_at_blunder_mean` | mean # safe pieces available at an avoidable blunder. |
 | `n_placed_at_loss_mean` / `_hist` | pieces on board at the fatal give. |
 | `place_audit.missed_win_rate` | live **Test A**: `missed_wins / win_opportunities` over the played games. |
+| `place_audit.trap_rate` *(Z)* | live **Test G**: `chose_trap / trap_decisive` over the agent's placements (no win available, ≥1 trap and ≥1 safe cell). |
+| `losses_forced_trap_avoidable` / `forced_trap_avoidable_rate` *(Z)* | forced losses whose preceding agent placement **had a safe cell** (the agent walked into the zugzwang; depth-3 avoidable). Yb(3) vs punisher: ~86% of forced losses. |
+| `losses_forced_deep` / `forced_deep_rate` *(Z)* | forced losses where every legal cell at the preceding placement was already a trap (decided earlier, e.g. by the piece the opponent handed over). |
+| `losses_forced_missed_win` *(Z)* | forced losses whose preceding placement had an immediate win the agent skipped. |
+| `forfeits`, `forfeits_outside_forced`, `forfeit_rate` *(Z)* | only with `--forfeit-on-illegal`: the agent plays its **unmasked** argmax and loses the game when that move is illegal. Legality gate: `forfeits_outside_forced == 0`. |
+
+Opponents added in the Z-series: **`minimax2r`**, MinimaxBot depth 2 with random tie-breaks (the stock bot keeps the first best move, so against an argmax agent every game repeats). Depth is pinned to 2; deeper MinimaxBot scores the place→select edge with the wrong sign. See `docs/diary/2026-09-13_z-legality-trap-proposal.md` §1.3.
 | `by_direction.agent_p1/p2` | the same split per starting side (no first-player effect observed). |
 
 ### ⚠ Caveat — `avoidable_rate` is **opponent-diluted** (2026-06-08 finding)
