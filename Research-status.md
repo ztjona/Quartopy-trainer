@@ -193,9 +193,55 @@ at least one of D1/D2/D3 returning evidence for an architectural mechanism.
 | W | N_LAST_STATES sweep on Ve recipe | Sa(3) + T-recipe | done 2026-06-04 — `series-W.md`; D1 inverted-U peaks at N=8 (best D1, WR tied with champion) |
 | X | competence-lever screen (place-win / depth-3 / select-margin) | Sa(3) + T-recipe + aux hinge | **done 2026-06-08** — `series-X.md`; **X(1) PLACE_WIN wins** (loss-rate −1.46pp, no WR/D1 regression) → promote to 10k. Depth-3 dominated; select-margin rejected *at λ=0.5* (loss-scale artifact, corrected 2026-06-09 — retest scale-balanced in Y) |
 | Y | select-pressure into trunk (aux hot-piece BCE head) | `QuartoCNNAutoregUnifiedS4Hot` + T-recipe + X(1) place hinge | **done 2026-06-18** — `series-Y.md`. Ya (6k screen): select wall breaks, punishing **avoidable 12%→1.64%** (λ=1.0). Yb (10k promotion): **λ=1.0 = NEW CHAMPION** — avoidable **0.99%**, place intact (Test-A 96.5%, tax did not compound), reproduced by seedB; λ=2.0 rejected (place corruption). Yc (`N_LAST_STATES∈{6,8,12,16}` @6k): **N axis exhausted — N=4 stays the recipe** (WR ↓ monotonic, N≥12 dominated, forced floor unmoved). **Forced floor now the wall** (9.0%, ~90% of losses). |
-| **Z?** | **forced-exposure / mid-game planning** (place-side lookahead) | TBD — `series-Z.md` | **queued** — the select lever is exhausted; need a new strategy for the forced floor. See Open Problem + forward queue #1. |
+| Z | legality forfeit target (lever L) + depth-3 trap head (lever T) | `S4Hot` / `S4HotTrap` + Yb recipe | **L done 2026-09-18 (REJECTED)** — `series-Z.md`. `Za_legal` λ_ill∈{0.1,1.0} @10k: place legality solved (raw illegal top-1 **81.7%→0.35%**, forfeits 3263→**1**/4000 games, Test D −0.356→+0.539) but **select legality unmoved** (28.3%→27.1%) and competence collapses (WR 95.1→91.7/88.1, hot-give 2.0→7.9/8.5%, missed-win 1.4→9.2/14.7%). **No λ passes the gate.** **T not yet run — must run as L0T1 (λ_ill=0)**, the proposal's own contingency. |
 
 ## Recent results
+
+### Za_legal — legality forfeit target (Z lever L) — 2026-09-18 (2 arms @ 10000 epochs) — **REJECTED at both λ**
+
+`SmoothL1(Q(s, illegal a), −1)` on the row's own head, added to the Yb(3) recipe at
+seed 7. Controls = `Yb(3)` (free, per the bit-determinism contract). Full write-up:
+[`docs/diary/series-Z.md`](docs/diary/series-Z.md).
+
+| metric (gate) | Yb(3) λ=0 | Za(1) λ=0.1 | Za(2) λ=1.0 |
+|---|---|---|---|
+| WR vs BT | **95.1%** | 91.7% | 88.1% |
+| Test F illegal top-1 place (<1%) | 81.7% | 1.5% ✗ | **0.35% ✓** |
+| Test F illegal top-1 select (<1%) | 28.3% | 25.4% ✗ | 27.1% ✗ |
+| Test D gap (>0) | −0.356 | **+0.457 ✓** | **+0.539 ✓** |
+| Test A place (≥96.5%) | **97.7%** | 85.0% ✗ | 81.6% ✗ |
+| Test B hot-give (≤3.4%) | **2.01%** | 7.89% ✗ | 8.47% ✗ |
+| punishing avoidable (≤1.0%) | **0.95%** | 5.15% ✗ | 6.67% ✗ |
+| punishing forced (≤Yb+1pp) | **8.22%** | 9.24% ✗ | 12.91% ✗ |
+| punishing missed-win (≤1.6%) | **1.41%** | 9.16% ✗ | 14.72% ✗ |
+
+Test A/B/F on a **shared** 2000-state set sampled from Yb(3) (the weaker arms visit
+different positions, so per-net sampling overstates the Test-A gap; the shared-set
+conclusion is the same).
+
+- **The lever solves place legality and cannot touch select legality.** Under
+  `--forfeit-on-illegal`, place forfeits go 3263 → **1** per 4000 games while select
+  forfeits stay (722 → 3527, inflated only because games now survive longer).
+  Mechanism: the select oracle's hot-give target is **−0.9902** and the forfeit is
+  **−1.0** — 0.0098 apart, i.e. `atanh(−0.99) = −2.65` vs `−∞`. The select head's
+  illegal slots already sat at −0.873 *unsupervised*, so the term had nothing to
+  learn there. Place's sat at **+0.251** (above its own legal cells) — a real,
+  well-posed error, and it converged.
+- **The cost is dynamic-range consumption in the shared trunk, not gradient budget.**
+  The weighted illegal term is only 3–4% of total loss (0.013 of 0.294 at λ=1.0), yet
+  `loss_place` +83%, `loss_select` +165%, `loss_hot` +96%. The **aux hot head itself**
+  degrades (97.8% → 91.4%), so the damage is upstream of the read-out heads.
+- **Not a schedule you can wait out.** Za(1) is 1.7× behind Yb(3) at 80% WR but 2.8×
+  behind at 92% — the multiplier grows with level.
+- **Grad norm is not the story.** Pre-clip norm 2.83 / 2.98 vs the **champion's own
+  2.39 with the clip firing on 93% of steps**; WR is flat across Yb(1)→Yb(4)'s 4×
+  grad-norm span (1.37 → 5.43). AdamW's `m̂/√v̂` is invariant to the uniform rescale a
+  global-norm clip applies. Balance via λ, never by raising `MAX_GRAD_NORM`.
+- **Process:** the §4 pilot rule said pick λ\* by ~300 epochs and stop the other arm;
+  both ran the full 10k (~108 h) for a verdict the live audit had by hour 3.
+- **Za(1) survives as an interpretability artifact** (Test D −0.356 → +0.457, place
+  Test F 81.7% → 1.5%, at −3.4 pp WR) — the legality-aware sibling the interp repo
+  asked for, but not a champion candidate.
 
 ### Yc_nStates — N_LAST_STATES sweep on the hot recipe — 2026-06-18 (4 arms @ 6000 epochs) — **N axis exhausted; N=4 stays the recipe**
 
@@ -476,6 +522,25 @@ Saturation is **not** a head-level pathology. Full write-up in
 learned policy — no inference-time tactical search.** All WR fixes land in the
 weights.
 
+**NEXT RUN (2026-09-18) — items 0 and 0b, ahead of the numbered queue below:**
+
+- **0 — `Zb_trap`, run lever T as L0T1 (`LAMBDA_ILLEGAL = 0`).** The
+   proposal's own contingency (§4) is now triggered: the legality lever costs
+   competence, so the trap head must not be built on top of it. No new code —
+   `S4HotTrap`, `LAMBDA_TRAP = 1.0`, seeds 7 then 5, 10k with an E_6000 screen;
+   controls `Yb(3)`/`Yb(2)` are free. Gates unchanged (proposal §5, T table): in-play
+   trap rate 26.7% → ≤13% at the screen / ≤8% to crown, punishing forced 8.22% → ≤5%,
+   Test-A / missed-win / hot-give / avoidable inside the Yb seed band.
+- **0b — if legality is re-attempted, change its shape, not its λ.** Replace the per-slot
+   point target with a **per-row hinge** `relu(max_illegal Q − (max_legal Q − m))`,
+   m ≈ 0.1 — zero gradient once the ordering holds (stops consuming tanh dynamic
+   range) and all gradient on the single offending slot (the per-slot mean cannot see
+   the ~5% tail that causes the Test-F select failure). Consider **place-only**: the
+   select side gained nothing measurable and paid the largest share of the cost. A
+   select-side lever additionally needs a **re-normalised oracle** (the `(100+depth)`
+   scale leaves only 0.0098 between "hot" and "forfeit"). Screen at 500–1000 epochs
+   on the live audit, not 10k. A cheaper route to the same interp artifact: fine-tune
+   the Yb champion with the hinge for a few hundred epochs and watch Test A/B hold.
 1. **Forced-exposure / mid-game planning — THE WALL (open a Z-series).** With Yb
    crowning `λ_hot=1.0` (avoidable 0.99% vs a punisher), the give wall is closed and
    the **forced floor barely moved**: Ve(4) 11.06% → Yb **9.0%**, and λ does not buy

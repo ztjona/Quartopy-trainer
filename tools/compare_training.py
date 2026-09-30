@@ -388,6 +388,10 @@ def find_experiment_folders(base_path, experiment_names):
                         "param_value": param_value,
                         "param_name": param_name,
                         "experiment": exp_name,
+                        # Matching is case-insensitive, so the on-disk prefix is
+                        # the authoritative spelling of the series name. Keep it
+                        # so the results folder can't fork on casing.
+                        "experiment_canonical": folder.name[: len(exp_name)],
                         "is_baseline": False,
                     }
                 )
@@ -964,6 +968,19 @@ def main():
         patterns = ", ".join([f"{name}*" for name in exp_names])
         print(f"No experiment folders found matching patterns: {patterns}")
         return
+
+    # Folder matching is case-insensitive, so `ZA_legal` and `Za_legal` both find
+    # the same checkpoints. Name the output from the on-disk spelling, not from
+    # what was typed, or results/ forks into two differently-cased series dirs.
+    canonical = {}
+    for folder in folders:
+        canonical.setdefault(folder["experiment"], folder["experiment_canonical"])
+    typed_names = exp_names
+    exp_names = [canonical.get(name, name) for name in typed_names]
+    if exp_names != typed_names:
+        print(f"Note: series name normalised to on-disk casing: {' + '.join(exp_names)}")
+    exp_display = " + ".join(exp_names)
+    exp_filename = "_".join(exp_names)
 
     print(f"Found {len(folders)} experiment variants:")
     for folder in folders:

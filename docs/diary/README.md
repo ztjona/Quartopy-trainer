@@ -41,6 +41,10 @@ which experiment uses it.
 | S | [series-S.md](series-S.md) | Structural trunk variants — Sa(3) new interpretability champion candidate (2026-05) |
 | T | [series-T.md](series-T.md) | Minimax-oracle distillation on the SELECT head (2026-05, in flight) |
 | V | [series-V.md](series-V.md) | Oracle-ablation mid-training — Ve(1) new WR champion candidate; D1 confirms oracle is persistent driver, not warmup (2026-05) |
+| W | [series-W.md](series-W.md) | `N_LAST_STATES` sweep on the Ve recipe — D1 inverted-U peaks at N=8 (2026-06) |
+| X | [series-X.md](series-X.md) | Competence-lever screen (place-win hinge / depth-3 / select-margin); the select wall is trunk *allocation* (2026-06) |
+| Y | [series-Y.md](series-Y.md) | **Aux hot-piece BCE head. Houses the current champion (Yb_hotChamp(3)).** Select wall broken (2026-06) |
+| Z | [series-Z.md](series-Z.md) | Legality forfeit target (lever L — **rejected 2026-09-18**) + depth-3 trap head (lever T — pending) |
 
 ### Design notes
 
@@ -49,7 +53,7 @@ which experiment uses it.
 | 2026-05-08 | [unified-aux-trunk](2026-05-08_unified-aux-trunk.md) | 32-d phase-stable aux + `unified_autoreg` schema. Substrate of OA series. |
 | 2026-05-11 | [qc-no-mask](2026-05-11_qc-no-mask.md) | QC architecture: wider fc1, auxiliary legality head, no inference mask. Substrate of Q-series. |
 | 2026-05-14 | [qselect-target-rethink](2026-05-14_qselect-target-rethink.md) | Q_select target may be noisy; proposes minimax-oracle distillation. Substrate of T-series (proposed). |
-| 2026-09-13 | [z-legality-trap-proposal](2026-09-13_z-legality-trap-proposal.md) | **Proposed** Z-series: forfeit target on illegal slots (legality pair) + depth-3 trap aux head (forced floor); MinimaxBot perspective bug; trainer determinism ⇒ Yb runs reused as controls. |
+| 2026-09-13 | [z-legality-trap-proposal](2026-09-13_z-legality-trap-proposal.md) | Z-series design + pre-registered gates (lever L **rejected** 2026-09-18, see [series-Z.md](series-Z.md); lever T pending): forfeit target on illegal slots (legality pair) + depth-3 trap aux head (forced floor); MinimaxBot perspective bug; trainer determinism ⇒ Yb runs reused as controls. |
 
 ## How agents should use this folder
 
