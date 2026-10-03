@@ -145,15 +145,24 @@ _Z_BASE = {
     "N_LAST_STATES_INIT": 4,
     "EPOCHS": "10_000",
 }
-MULTI_PARAMS = [  # Za_legal pilot (run: python run_trains.py Za_legal)
-    {**_Z_BASE, "LAMBDA_ILLEGAL": 0.1, "SEED": 7, "_label": "ILL_0.1_s7"},
-    {**_Z_BASE, "LAMBDA_ILLEGAL": 1.0, "SEED": 7, "_label": "ILL_1.0_s7"},
-]
-# Zb_trap (after the pilot picks λ*; run: python run_trains.py Zb_trap):
+# Za_legal pilot [DONE 2026-09-18 — REJECTED at both λ; see series-Z.md].
+# No λ passed the gate: the forfeit target solved PLACE legality (raw illegal
+# top-1 81.7%→0.35%) but cannot move SELECT (28.3%→27.1%, since the oracle's hot
+# target is −0.9902 and the forfeit is −1.0), and it cost 3.4–7.0 pp WR. So λ* = 0
+# and the T lever runs as L0T1 — the proposal's own §4 contingency.
 # MULTI_PARAMS = [
-#     {**_Z_BASE, "ARCHITECTURE": "QuartoCNNAutoregUnifiedS4HotTrap",
-#      "LAMBDA_ILLEGAL": <λ*>, "LAMBDA_TRAP": 1.0, "SEED": 7, "_label": "TRAP_1.0_s7"},
+#     {**_Z_BASE, "LAMBDA_ILLEGAL": 0.1, "SEED": 7, "_label": "ILL_0.1_s7"},
+#     {**_Z_BASE, "LAMBDA_ILLEGAL": 1.0, "SEED": 7, "_label": "ILL_1.0_s7"},
 # ]
+MULTI_PARAMS = [  # Zb_trap — L0T1 (run: python run_trains.py Zb_trap)
+    # Both seeds in parallel: the L lever is dropped, so batch 1 and batch 2 of
+    # the proposal collapse into one 2-slot launch. Controls are Yb(3) (seed 7)
+    # and Yb(2) (seed 5), free per the bit-determinism contract.
+    {**_Z_BASE, "ARCHITECTURE": "QuartoCNNAutoregUnifiedS4HotTrap",
+     "LAMBDA_ILLEGAL": 0.0, "LAMBDA_TRAP": 1.0, "SEED": 7, "_label": "TRAP_1.0_s7"},
+    {**_Z_BASE, "ARCHITECTURE": "QuartoCNNAutoregUnifiedS4HotTrap",
+     "LAMBDA_ILLEGAL": 0.0, "LAMBDA_TRAP": 1.0, "SEED": 5, "_label": "TRAP_1.0_s5"},
+]
 
 # Path to the original training script
 TRAIN_SCRIPT = "trainRL.py"
