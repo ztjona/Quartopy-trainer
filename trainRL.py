@@ -298,6 +298,23 @@ BASELINES = [
     },
 ]
 
+# The champion as an extra per-epoch rival. bot_loss-BT is saturated (~95%) and
+# hides regressions the punisher autopsy shows (Zb_trap: −0.5 pp vs BT, +43%
+# punisher losses). It stays in BASELINES only so the training RNG stream — and
+# hence bit-equality with the Yb controls — is unchanged; this contest runs with
+# every RNG saved and restored around it. None disables it.
+CHAMPION_RIVAL: dict | None = {
+    "path": "CHECKPOINTS/Yb_hotChamp(3)0612_HOT_1.0_seedB/20260614_2031-Yb_hotChamp(3)0612_HOT_1.0_seedB_E_10000.pt",
+    "name": "champYb",
+    "bot": Quarto_unified_bot,
+    "params": {
+        "deterministic": False,
+        "temperature": 0.1,
+        "model_class": QuartoCNNAutoregUnifiedS4Hot,
+    },
+}
+N_MATCHES_EVAL_CHAMPION = 30
+
 # ###########################
 logger.info(f"PC name: {socket.gethostname()}")
 logger.info(f"Experiment name:\t{EXPERIMENT_NAME}")
@@ -1008,6 +1025,31 @@ for e in tqdm(
     logger.info(f"Contest results after epoch {e + 1}")
     logger.info(contest_results)
     logger.info(pformat(contest_results))
+
+    if CHAMPION_RIVAL is not None:
+        import random as _random
+        import numpy as _np
+
+        _rng_snapshot = (torch.get_rng_state(), _np.random.get_state(), _random.getstate())
+        try:
+            contest_results.update(
+                run_contest(
+                    player=p1,
+                    rivals=[CHAMPION_RIVAL["path"]],
+                    rival_class=[CHAMPION_RIVAL["bot"]],
+                    rival_options=[CHAMPION_RIVAL["params"]],
+                    rival_names=[CHAMPION_RIVAL["name"]],
+                    matches=N_MATCHES_EVAL_CHAMPION,
+                    verbose=False,
+                    mode_2x2=mode_2x2,
+                    PROGRESS_MESSAGE=f"{Fore.MAGENTA}Contest vs champion, epoch {e + 1}{Style.RESET_ALL}",
+                )
+            )
+        finally:
+            torch.set_rng_state(_rng_snapshot[0])
+            _np.random.set_state(_rng_snapshot[1])
+            _random.setstate(_rng_snapshot[2])
+        logger.info(f"Champion contest: {dict(contest_results[CHAMPION_RIVAL['name']])}")
 
     for rival_name, wr in contest_2_win_rate(contest_results).items():
         if rival_name not in win_rate:

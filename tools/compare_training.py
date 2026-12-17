@@ -16,6 +16,7 @@ Options:
                      [default: N_LAST_STATES_INIT].
 """
 
+import json
 import os
 import pickle
 import subprocess
@@ -89,11 +90,18 @@ BASELINEs = [
     {"ME_endgame": [0.5]},
     {"Ta_minimaxSelect": [2]},  # [2] matches DEPTH_2 → Ta(1)0514, the depth=2 champion candidate
     {"Wa_oracleStates": [8]},
-    {"Yb_hotChamp": [3]},
+    {"Yb_hotChamp": ["(2)", "(3)"]},  # both champion seeds: s5 / s7 controls
 ]
 # BASELINEs = []  # Disable baselines
 
 CHECKPOINT_BASE = "./CHECKPOINTS/"
+
+# Rivals shown in the win-rate plot and summary table. bot_loss-BT saturates
+# near 95% and hides regressions (Zb_trap: -0.5 pp vs BT, +43% punisher losses),
+# so the champion replaces it. Runs trained before trainRL.py recorded champYb
+# per epoch read it from tools/eval_vs_champion.py's sidecar instead.
+PLOT_RIVALS = ["champYb", "bot_random"]
+CHAMPION_RIVAL = "champYb"
 
 
 # Plot toggles - set to False to disable specific plots
@@ -440,14 +448,32 @@ def load_baseline_experiments(base_path, baselines):
                     # If the extracted value is non-numeric (e.g. "HOT_1.0_seedB"), fall
                     # back to matching by run index (N) in the folder name so that e.g.
                     # {"Yb_hotChamp": [3]} picks up Yb_hotChamp(3)…
+                    # String entries are run tags matched against the folder
+                    # name, e.g. "(2)" — unambiguous where a value is not
+                    # ({"Yb_hotChamp": [2]} matches HOT_2.0 = Yb(4)).
+                    tags = [v for v in param_values if isinstance(v, str)]
+                    values = [v for v in param_values if not isinstance(v, str)]
+                    tag = next((t for t in tags if t in folder.name), None)
+                    if tag is not None:
+                        baseline_folders.append(
+                            {
+                                "path": folder,
+                                "name": folder.name,
+                                "param_value": float(tag.strip("()")) if tag.strip("()").isdigit() else tag,
+                                "param_name": "run_i",
+                                "experiment": exp_name,
+                                "is_baseline": True,
+                            }
+                        )
+                        continue
                     matched = param_value is not None and numeric_value_matches(
-                        param_value, param_values
+                        param_value, values
                     )
                     if not matched and not isinstance(param_value, (int, float)):
                         run_idx_m = re.search(r"\((\d+)\)", folder.name)
                         if run_idx_m:
                             run_idx = float(run_idx_m.group(1))
-                            if numeric_value_matches(run_idx, param_values):
+                            if numeric_value_matches(run_idx, values):
                                 matched = True
                                 param_value = run_idx
                                 param_name = "run_i"
@@ -511,7 +537,30 @@ def load_experiment_data(folder_info):
         return None
 
 
-def _compute_run_metrics(data, tail_fraction=0.1, peak_window=100):
+def load_champion_sidecar(folder_info):
+    """Post-hoc WR vs the champion, per saved checkpoint, or None.
+
+    Written by tools/eval_vs_champion.py to
+    results/<series>/<exp>.vs_<champion>.jsonl.
+    """
+    name = folder_info["name"]
+    path = Path("results") / name.split("(")[0] / f"{name}.vs_{CHAMPION_RIVAL}.jsonl"
+    if not path.exists():
+        return None
+    recs = sorted(
+        (json.loads(line) for line in path.open() if line.strip()),
+        key=lambda r: r["epoch"],
+    )
+    recs = [r for r in recs if r["epoch"] > 0]
+    if not recs:
+        return None
+    return (
+        np.array([r["epoch"] for r in recs]),
+        np.array([r["win_rate"] for r in recs]),
+    )
+
+
+def _compute_run_metrics(data, tail_fraction=0.1, peak_window=100, sparse_window=3):
     """Return final-epoch metrics for one run.
 
     Tail averaging smooths the last-epoch noise; peak is taken over a moving
@@ -546,6 +595,17 @@ def _compute_run_metrics(data, tail_fraction=0.1, peak_window=100):
         # markdown table matches the machine-readable summary.
         trend_wrs[rival] = compute_wr_trend(wr, smooth_window=peak_window, back_half=True)
 
+    # Checkpoint-level series (one point per saved checkpoint, many games each):
+    # same tail fraction, peak over a short rolling mean, no trend statistic.
+    for rival, (_, wr) in data.get("win_rate_sparse", {}).items():
+        if rival in final_wrs:
+            continue
+        tail_e = max(1, int(len(wr) * tail_fraction))
+        final_wrs[rival] = float(np.mean(wr[-tail_e:]))
+        win = min(sparse_window, len(wr))
+        peak_wrs[rival] = float(np.convolve(wr, np.ones(win) / win, mode="valid").max())
+        trend_wrs[rival] = None
+
     return {
         "n_epochs": n_epochs,
         "final_loss": final_loss,
@@ -555,13 +615,18 @@ def _compute_run_metrics(data, tail_fraction=0.1, peak_window=100):
     }
 
 
+def _rivals_present(all_data):
+    """PLOT_RIVALS that at least one run has data for, in PLOT_RIVALS order."""
+    present = set()
+    for data in all_data:
+        if data is not None:
+            present |= set(data.get("win_rate", {})) | set(data.get("win_rate_sparse", {}))
+    return [r for r in PLOT_RIVALS if r in present]
+
+
 def write_summary_md(all_data, folders, results_dir, exp_filename, exp_display):
     """Write a markdown summary table of per-run final metrics."""
-    rival_names = []
-    for data in all_data:
-        if data is not None and data.get("win_rate"):
-            rival_names = list(data["win_rate"].keys())
-            break
+    rival_names = _rivals_present(all_data)
 
     records = []
     for folder_info, data in zip(folders, all_data):
@@ -658,6 +723,14 @@ def write_summary_md(all_data, folders, results_dir, exp_filename, exp_display):
         "(i.e. the curve was still climbing at the end of training).",
         "",
     ]
+    if any(d is not None and d.get("win_rate_sparse") for d in all_data):
+        lines += [
+            f"`{CHAMPION_RIVAL}` for runs trained before the per-epoch champion "
+            "contest comes from `tools/eval_vs_champion.py` (one point per saved "
+            "checkpoint, both sides T=0.1): final = mean of the last 10% of "
+            "checkpoints, peak = max of a 3-checkpoint rolling mean, no trend.",
+            "",
+        ]
 
     if exp_records:
         lines += ["## Experiment runs", "", render_table(exp_records), ""]
@@ -839,23 +912,18 @@ def plot_grad_norms(all_data, folders, clip_value=1.0):
 def plot_win_rates(all_data, folders):
     """Create interactive Plotly plots for win rate comparison against each rival.
 
-    Optimized for exactly 2 rivals.
+    Plots one subplot per rival in PLOT_RIVALS that has data.
     """
-    # Get all rival names from the first valid dataset
-    rival_names = None
-    for data in all_data:
-        if data is not None and "win_rate" in data:
-            rival_names = list(data["win_rate"].keys())
-            break
+    rival_names = _rivals_present(all_data)
 
-    if rival_names is None:
+    if not rival_names:
         print("No win rate data found!")
         return None
 
     # Create subplots for 2 rivals
     fig = make_subplots(
         rows=1,
-        cols=2,
+        cols=len(rival_names),
         subplot_titles=[f"vs {rival}" for rival in rival_names],
         horizontal_spacing=0.12,
     )
@@ -872,6 +940,7 @@ def plot_win_rates(all_data, folders):
         is_baseline = folder_info.get("is_baseline", False)
         exp_name = folder_info.get("experiment", "")
         win_rate_data = data.get("win_rate", {})
+        sparse_data = data.get("win_rate_sparse", {})
 
         # Visual distinction for baselines
         line_style = "dot" if is_baseline else "solid"
@@ -892,10 +961,11 @@ def plot_win_rates(all_data, folders):
                         np.ones(smoothing_window) / smoothing_window,
                         mode="valid",
                     )  # type: ignore
-                    epochs = list(range(len(smoothed_wr)))
+                    # x = last epoch inside the trailing window
+                    epochs = list(range(smoothing_window, len(win_rates) + 1))
                 else:
                     smoothed_wr = win_rates
-                    epochs = list(range(len(win_rates)))
+                    epochs = list(range(1, len(win_rates) + 1))
 
                 fig.add_trace(
                     go.Scatter(
@@ -911,9 +981,27 @@ def plot_win_rates(all_data, folders):
                     row=1,
                     col=rival_idx + 1,
                 )
+            elif rival_name in sparse_data:
+                ckpt_epochs, wr = sparse_data[rival_name]
+                win = min(3, len(wr))
+                smoothed_wr = np.convolve(wr, np.ones(win) / win, mode="valid")
+                fig.add_trace(
+                    go.Scatter(
+                        x=ckpt_epochs[win - 1 :],
+                        y=smoothed_wr,
+                        mode="lines",
+                        name=f"{name_prefix}{label_param}={param_str}",
+                        line=dict(color=colors[idx], width=width, dash=line_style),
+                        opacity=opacity,
+                        hovertemplate=f"<b>{name_prefix}{label_param}={param_str}</b><br>Epoch: %{{x}}<br>Win Rate: %{{y:.2%}} (checkpoint eval)<extra></extra>",
+                        showlegend=(rival_idx == 0),
+                    ),
+                    row=1,
+                    col=rival_idx + 1,
+                )
 
     # Add 50% reference line to each subplot
-    for rival_idx in range(2):
+    for rival_idx in range(len(rival_names)):
         fig.add_hline(
             y=0.5,
             line_dash="dash",
@@ -932,7 +1020,7 @@ def plot_win_rates(all_data, folders):
     )
 
     # Update y-axes
-    for rival_idx in range(2):
+    for rival_idx in range(len(rival_names)):
         fig.update_yaxes(
             title_text="Win Rate",
             range=[0, 1],
@@ -1007,6 +1095,10 @@ def main():
     with tqdm(total=len(folders), desc="Loading experiments", unit="file") as pbar:
         for folder in folders:
             data = load_experiment_data(folder)
+            if data is not None and CHAMPION_RIVAL not in data.get("win_rate", {}):
+                sidecar = load_champion_sidecar(folder)
+                if sidecar is not None:
+                    data["win_rate_sparse"] = {CHAMPION_RIVAL: sidecar}
             all_data.append(data)
             pbar.set_postfix_str(f"{'✓' if data else '✗'} {folder['name'][:30]}...")
             pbar.update(1)

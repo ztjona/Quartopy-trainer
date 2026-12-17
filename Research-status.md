@@ -193,9 +193,40 @@ at least one of D1/D2/D3 returning evidence for an architectural mechanism.
 | W | N_LAST_STATES sweep on Ve recipe | Sa(3) + T-recipe | done 2026-06-04 — `series-W.md`; D1 inverted-U peaks at N=8 (best D1, WR tied with champion) |
 | X | competence-lever screen (place-win / depth-3 / select-margin) | Sa(3) + T-recipe + aux hinge | **done 2026-06-08** — `series-X.md`; **X(1) PLACE_WIN wins** (loss-rate −1.46pp, no WR/D1 regression) → promote to 10k. Depth-3 dominated; select-margin rejected *at λ=0.5* (loss-scale artifact, corrected 2026-06-09 — retest scale-balanced in Y) |
 | Y | select-pressure into trunk (aux hot-piece BCE head) | `QuartoCNNAutoregUnifiedS4Hot` + T-recipe + X(1) place hinge | **done 2026-06-18** — `series-Y.md`. Ya (6k screen): select wall breaks, punishing **avoidable 12%→1.64%** (λ=1.0). Yb (10k promotion): **λ=1.0 = NEW CHAMPION** — avoidable **0.99%**, place intact (Test-A 96.5%, tax did not compound), reproduced by seedB; λ=2.0 rejected (place corruption). Yc (`N_LAST_STATES∈{6,8,12,16}` @6k): **N axis exhausted — N=4 stays the recipe** (WR ↓ monotonic, N≥12 dominated, forced floor unmoved). **Forced floor now the wall** (9.0%, ~90% of losses). |
-| Z | legality forfeit target (lever L) + depth-3 trap head (lever T) | `S4Hot` / `S4HotTrap` + Yb recipe | **L done 2026-09-18 (REJECTED)** — `series-Z.md`. `Za_legal` λ_ill∈{0.1,1.0} @10k: place legality solved (raw illegal top-1 **81.7%→0.35%**, forfeits 3263→**1**/4000 games, Test D −0.356→+0.539) but **select legality unmoved** (28.3%→27.1%) and competence collapses (WR 95.1→91.7/88.1, hot-give 2.0→7.9/8.5%, missed-win 1.4→9.2/14.7%). **No λ passes the gate.** **T not yet run — must run as L0T1 (λ_ill=0)**, the proposal's own contingency. |
+| Z | legality forfeit target (lever L) + depth-3 trap head (lever T) | `S4Hot` / `S4HotTrap` + Yb recipe | **L done 2026-09-18 (REJECTED)** — `series-Z.md`. `Za_legal` λ_ill∈{0.1,1.0} @10k: place legality solved (raw illegal top-1 **81.7%→0.35%**, forfeits 3263→**1**/4000 games, Test D −0.356→+0.539) but **select legality unmoved** (28.3%→27.1%) and competence collapses (WR 95.1→91.7/88.1, hot-give 2.0→7.9/8.5%, missed-win 1.4→9.2/14.7%). **No λ passes the gate.** **T done 2026-10-03 (REJECTED)** — `Zb_trap` L0T1 λ_trap=1.0, s7/s5 @10k: trap rate 26→21/24% but **forced unmoved** (8.2→8.9, 9.0→9.5%) and select taxed (avoidable 0.95→4.2/3.4%, hot-give 2.0→3.7/4.5%); champYb beats both (47.8/45.6%). Both Z aux levers fail through the same channel: the shared trunk's select ranking. |
 
 ## Recent results
+
+### Zb_trap — depth-3 trap head (Z lever T, L0T1) — 2026-10-03 (2 seeds @ 10000 epochs) — **REJECTED**
+
+`QuartoCNNAutoregUnifiedS4HotTrap`, `LAMBDA_TRAP=1.0`, `LAMBDA_ILLEGAL=0`, on the Yb
+recipe; seeds 7 / 5 vs controls Yb(3) / Yb(2). Full write-up:
+[`docs/diary/series-Z.md`](docs/diary/series-Z.md) → Zb_trap.
+
+| metric (crown gate) | Yb(3) | Zb(1) s7 | Yb(2) | Zb(2) s5 |
+|---|---|---|---|---|
+| WR vs BT | 95.1% | 94.6% | 95.1% | 93.7% |
+| WR vs champYb (≥52.2%) | 50% | 47.8% ✗ | 52.5% | 45.6% ✗ |
+| in-play trap rate (≤8%) | 26.5% | 21.1% ✗ | 25.5% | 24.3% ✗ |
+| punishing forced (≤5%) | 8.19% | 8.86% ✗ | 9.00% | 9.50% ✗ |
+| punishing avoidable (≤1.0%) | 0.95% | 4.24% ✗ | 0.99% | 3.44% ✗ |
+| Test B hot-give (≤3.4%) | 2.01% | 3.69% ✗ | 1.68% | 4.53% ✗ |
+| punishing loss rate | 9.14% | 13.10% | 9.99% | 12.94% |
+
+- **WR vs BT hid a 40% rise in punisher losses** — BT is saturated. From 2026-10-03
+  the trainer also plays **champYb every epoch** (RNG-isolated; bit-identical
+  on/off) and `compare_training.py` plots it instead of BT. That curve separated
+  Zb from Yb by **E_3000** (34.8% vs 43–45%); the live Test G (21–26 states) could not.
+- **Trap rate fell, forced rate did not**: Zb reaches trap-decisive placements more
+  often (6862 vs 5344 / 20k games), cancelling the lower rate. The depth-3 label is
+  too shallow for the forced floor.
+- **Same failure channel as Za**: trap BCE stalls at ~0.27 yet is ~64% of the loss;
+  `loss_hot` +41–58%, `loss_select` +45–60%, hot-give ×2. Aux objectives on the
+  shared trunk tax select first.
+- Side note (interp Step 0, `win_geometry.py`): diagonal wins are offered as often
+  per group as rows/columns but taken less (82% vs 92–94%); ≈0.3 pp of loss rate.
+  Logged for the interp repo, not a lever.
+
 
 ### Za_legal — legality forfeit target (Z lever L) — 2026-09-18 (2 arms @ 10000 epochs) — **REJECTED at both λ**
 
@@ -522,9 +553,9 @@ Saturation is **not** a head-level pathology. Full write-up in
 learned policy — no inference-time tactical search.** All WR fixes land in the
 weights.
 
-**NEXT RUN (2026-09-18) — items 0 and 0b, ahead of the numbered queue below:**
+**NEXT RUN — pending decision (2026-10-05): performance vs legality for the next series.** Items 0/0b below are the 2026-09-18 plan; 0 is done (Zb rejected 2026-10-03).
 
-- **0 — `Zb_trap`, run lever T as L0T1 (`LAMBDA_ILLEGAL = 0`).** The
+- **0 — ~~`Zb_trap`, run lever T as L0T1~~ — DONE, rejected (see Recent results).** The
    proposal's own contingency (§4) is now triggered: the legality lever costs
    competence, so the trap head must not be built on top of it. No new code —
    `S4HotTrap`, `LAMBDA_TRAP = 1.0`, seeds 7 then 5, 10k with an E_6000 screen;

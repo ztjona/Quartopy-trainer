@@ -14,7 +14,8 @@ forward pass, no RNG draw — the determinism contract in `CLAUDE.md`):
   logged as `loss_data["loss_illegal_values"]`. Every other loss keeps its
   legal-only masking.
 - **T — `LAMBDA_TRAP`**: masked `BCEWithLogits` on `QuartoCNNAutoregUnifiedS4HotTrap`'s
-  `fc_trap` head against the frozen `target_trap_cell` label. Not yet run.
+  `fc_trap` head against the frozen `target_trap_cell` label. Run as `Zb_trap`
+  (L0T1) — **rejected 2026-10-03**, see below.
 
 Also landed in Z0: `audit.py` Tests **F** (raw illegal top-1 per head) and **G**
 (static trap avoidance), the autopsy's `forced_trap_avoidable / forced_deep /
@@ -241,3 +242,137 @@ machine time for a verdict the instrument had by hour 3. **Enforce the stop rule
    retraining 10k from scratch. (The `series-A.md` catastrophic-forgetting warning
    is about replay-buffer *distribution* shift; here the distribution is unchanged,
    so the risk is lower — but verify, don't assume.)
+
+**[Superseded 2026-10-05]** item 1 ran as `Zb_trap` (below) and was rejected.
+
+---
+
+## Zb_trap — does a depth-3 trap head teach placement that avoids zugzwang?
+
+**Hypothesis.** The forced floor (~8–9% of games vs the punisher, ~90% of the
+champion's losses) is decided at the agent's *placement* one ply before the forced
+give: in Yb(3), 1414 of its 1638 forced losses had a safe cell available at that
+placement (`forced_trap_avoidable`). An aux BCE head that labels each cell as a
+**trap** (placing there leaves every remaining piece hot) should do for placement
+what the hot head did for the give: pressure the trunk to encode the depth-3
+danger, so the place head stops walking into it.
+
+**Fixed params.** Yb recipe run as **L0T1**, per the Za contingency:
+`unified_autoreg` × `QuartoCNNAutoregUnifiedS4HotTrap` × `Quarto_unified_bot`,
+depth-2 select oracle always on, `LAMBDA_HOT=1.0`, `LAMBDA_PLACE_WIN=0.5`,
+`N_LAST_STATES=4`, **`LAMBDA_TRAP=1.0`**, `LAMBDA_ILLEGAL=0`, 10000 epochs. The
+`fc_trap` head is a training-time scaffold, like `fc_hot`.
+
+| Arm | seed | control |
+|---|---|---|
+| Zb(1) `Zb_trap(1)0930_TRAP_1.0_s7` | 7 | Yb(3) |
+| Zb(2) `Zb_trap(2)0930_TRAP_1.0_s5` | 5 | Yb(2) |
+
+**Decision gate** (proposal §5, T table): in-play trap rate ≤ 13% (E_6000) /
+≤ 8% (crown); punishing forced ≤ 6% / ≤ 5%; Test-A ≥ 96.5%, missed-win ≤ 1.6%,
+hot-give ≤ 3.4%, avoidable ≤ 1.0%; head-to-head vs Yb(3) ≥ 52.2%.
+
+## Result — 2026-10-03 — **gate FAIL on both seeds; lever T rejected at λ=1.0**
+
+**Headline.** The trap head moves the trap rate a little and the forced rate not at
+all, and it pays for that with the select competence the Y-series bought. WR vs
+`bot_loss-BT` (94.6 / 93.7% vs 95.1%) made the arms look "really close to champYb";
+the punisher shows **~40% more losses** and the champion itself beats both seeds.
+
+### Headline table
+
+Autopsy = `loss_autopsy.py --opponent punishing`, **20 000 games**, argmax, all four
+nets re-run 2026-10-03 with the Z split. Test A/B/F/G on a **shared 2000-state set
+sampled from Yb(3)** (`shared_state_audit.py`). vs champYb = `tools/eval_vs_champion.py`,
+both sides T=0.1, last 20 checkpoints pooled (4000 games).
+
+| metric | gate (crown) | **Yb(3)** s7 | **Zb(1)** s7 | **Yb(2)** s5 | **Zb(2)** s5 |
+|---|---|---|---|---|---|
+| WR vs BT (final) | — | 95.1% | 94.6% | 95.1% | 93.7% |
+| **WR vs champYb** | ≥ 52.2% | (50%, self) | 47.8% ✗ | 52.5% | 45.6% ✗ |
+| punishing loss rate | — | **9.14%** | 13.10% | **9.99%** | 12.94% |
+| in-play trap rate | ≤ 8% | 26.5% | 21.1% ✗ | 25.5% | 24.3% ✗ |
+| **punishing forced** | ≤ 5% | 8.19% | 8.86% ✗ | 9.00% | 9.50% ✗ |
+| — of which trap-avoidable | — | 1414 | 1446 | 1527 | 1586 |
+| — deep (every cell a trap) | — | 158 | 196 | 175 | 187 |
+| — missed win | — | 66 | 129 | 98 | 127 |
+| punishing avoidable | ≤ 1.0% | 0.95% | 4.24% ✗ | 0.99% | 3.44% ✗ |
+| punishing missed-win | ≤ 1.6% | 1.45% | 2.12% ✗ | 1.58% | 2.60% ✗ |
+| Test A (shared) | ≥ 96.5% | 97.7% | 97.4% ✓ | 97.4% | 96.4% ✗ |
+| **Test B hot-give (shared)** | ≤ 3.4% | 2.01% | 3.69% ✗ | 1.68% | 4.53% ✗ |
+| Test B via aux hot head | — | 97.8% | 96.3% | 98.5% | 94.9% |
+| Test G static trap rate (shared) | — | 30.1% | 25.1% | 30.7% | 24.7% |
+| Test F illegal top-1 place / select | — | 81.7 / 28.3% | 68.8 / 25.4% | 76.7 / 26.4% | 71.7 / 22.8% |
+| D1 `safe_piece_recall` | — | 0.976 | 0.930 | 0.962 | 0.952 |
+
+**Every competence gate fails on both seeds** (Test A passes on s7 only). The
+MinimaxBot crown games were not run; they could not change the verdict.
+
+### The trap rate fell; the forced rate did not
+
+The trap head does move what it targets: static Test G −5 to −6 pp on both seeds,
+in-play −5.4 pp (s7) / −1.2 pp (s5). But the forced rate **rose** (+0.7 / +0.5 pp)
+and the trap-avoidable forced losses rose with it (1414 → 1446, 1527 → 1586). Zb
+reaches trap-decisive placements far more often (6862 vs 5344 per 20k games on s7),
+so a lower rate over more exposures cancels out. The depth-3 label tells the net
+"don't step here *now*"; it does not stop it steering into positions where the
+choice keeps recurring. That is evidence the trap label is **too shallow** to be the
+forced-floor lever, independent of the λ question below.
+
+### The cost lands on select, through the shared trunk
+
+Last-10% training losses (Yb(3) → Zb(1) / Zb(2)):
+
+| term | Yb(3) | Zb(1) | Zb(2) |
+|---|---|---|---|
+| `loss_trap` | — | 0.272 | 0.278 |
+| `loss_hot` | 0.071 | 0.100 (+41%) | 0.112 (+58%) |
+| `loss_select` | 0.0101 | 0.0146 (+45%) | 0.0162 (+60%) |
+| `loss_place` | 0.074 | 0.065 | 0.067 |
+| total | 0.127 | 0.427 | 0.448 |
+
+The trap head **never fits its label**: BCE 0.51 → ~0.27 by mid-run, then flat. Yet
+it is ~64% of the total loss, so for the second half of training it dominates the
+trunk gradient while learning nothing more. The place loss is untouched; the select
+side (hot head, select head, hot-give, avoidable ×4) pays. **This is the Za pattern
+again with a different aux term**: an extra objective on the shared trunk taxes the
+select ranking first. Two consecutive Z levers now confirm that the select
+competence Y bought is the most fragile thing in the recipe.
+
+### Process note
+
+The pre-registered screen did not fire because its instrument could not. The live
+audit's Test G samples only **21–26** trap-decisive states (it read 0.50 at E_6000
+on s7 and 0.52 on s5 — noise), and both arms again ran the full 10k (~54 h each).
+The champion-rival curve (added 2026-10-03, below) would have separated them at
+**E_3000**: 34.8% / 34.8% vs champYb against Yb's 43.3% / 44.8% (1800 games per
+point). **Screen future arms on WR vs champYb plus live hot-give, and stop losers by
+E_3000.**
+
+### Side measurement — win geometry (interp Step 0)
+
+`analysis/competence_audit/win_geometry.py` on Yb(3), 10k games per regime, at the
+interp repo's request (they find champYb's `fc1` encodes diagonal threats less
+cleanly, DAS-1 0.75 vs 0.98). Per group (4 rows / 4 cols / 2 diags / 9 squares):
+diagonal win chances in T=2 self-play are **as frequent** as row/column ones (2.9%
+vs 2.6–2.7% of decisions per group), so exposure is not the cause; and champYb
+**takes them less** (pure-diagonal wins taken 82.1% vs 92–94% at T=0.1; 94.1% vs
+98.3–98.6% vs the punisher) and loses on diagonals ~1.4× more per group (72 vs
+41–54). Real, but small: closing it to row level would save ≈ 0.3 pp of punisher
+loss rate. Recorded for the interp handoff, not a priority lever.
+
+## Conclusion
+
+1. **Lever T is rejected at λ=1.0.** It fails every competence gate on both seeds,
+   and the champion beats both arms head-to-head (47.8 / 45.6%).
+2. **The trap label is too shallow for the forced floor.** Fewer traps per decision
+   did not mean fewer forced losses, because the policy reached more trap-decisive
+   positions. A smaller λ would only shrink an effect that was already ≈0 on the
+   gate metric.
+3. **Aux heads on the shared trunk tax select first.** Za (point target) and Zb
+   (BCE head) fail through the same channel: `loss_hot`/`loss_select` up 40–165%,
+   hot-give ×2–4. Any further lever must be judged first on live hot-give.
+4. **WR vs BT is saturated and no longer a useful screen.** From 2026-10-03
+   `trainRL.py` also plays champYb every epoch (RNG-isolated, so λ=0 runs stay
+   bit-identical to Yb — verified on/off for 12 epochs), and `compare_training.py`
+   plots champYb + random instead of BT.
